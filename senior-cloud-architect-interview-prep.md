@@ -16,6 +16,8 @@
    - [C. Trap Questions](#c-trap-questions--how-not-to-fail-them)
    - [D. Questions You Ask](#d-questions-you-ask)
    - [E. Final-Week Checklist](#e-final-week-prep-checklist)
+   - [F. Functional vs Non-Functional Requirements](#f-functional-vs-non-functional-requirements-frs-vs-nfrs)
+   - [G. AWS vs. Azure Architecture Translation Cheat Sheet](#g-aws-vs-azure-architecture-translation-cheat-sheet)
 
 ---
 
@@ -85,6 +87,43 @@
 5. Monitoring: link utilization, BGP state, synthetic latency probes.
 
 **What the HM looks for:** Instant "two links, two providers," plus remembering PaaS calls (storage, keys) should bypass the WAN. Weak candidates draw one line and call it "redundant."
+
+---
+
+### Q1.6 — Design centralized network inspection and Private Link DNS for 150+ VPCs/VNets across AWS and Azure without creating a bottleneck.
+
+**Ideal answer skeleton:**
+1. **Inspection topology (Centralized vs. Distributed vs. Combined)**: Hub-and-spoke via **AWS Transit Gateway (or Cloud WAN)** into an **Inspection VPC** running **AWS Network Firewall** — enable **Appliance Mode** on the TGW attachment so stateful flows don't break due to asymmetric AZ routing. In Azure: **Virtual WAN (Secured Virtual Hub)** or Hub VNet with **Azure Firewall** and forced-tunneling UDRs (`0.0.0.0/0` → Firewall private IP).
+2. **Cost & latency trade-off**: Don't hairpin high-throughput PaaS traffic (e.g., S3/Blob transfers) through the firewall unnecessarily — use **Gateway/Private Endpoints** directly and reserve deep L7/TLS inspection for north-south ingress/egress and cross-zone trust boundaries.
+3. **The hidden failure mode — Private DNS at scale**:
+   - *AWS*: Enabling "Private DNS" on a centralized interface endpoint creates a hidden AWS-managed Private Hosted Zone (PHZ) bound *only* to the Hub VPC. Fix: disable auto-managed private DNS on the shared endpoint, host **custom PHZs** in a central Network account, share/associate them via **Route 53 Profiles / RAM** to spoke VPCs, and use **Route 53 Resolver Inbound/Outbound endpoints** for on-prem hybrid resolution.
+   - *Azure*: Host `privatelink.*` Private DNS Zones centrally in the Connectivity subscription (linked to Hub/spokes). Prevent workload teams from creating conflicting local zones via Azure Policy, use **`DeployIfNotExists`** policies to auto-register spoke Private Endpoints into the central Private DNS Zone, and deploy **Azure Private DNS Resolver** for on-prem forwarding.
+
+**What the HM looks for:** Catching **asymmetric routing (TGW Appliance Mode)** and the **centralized Private Link DNS trap** without being prompted. Those two details immediately distinguish someone who has operated hub-and-spoke at enterprise scale.
+
+---
+
+### Q1.7 — Your critical platform requires 99.995% availability, and a single bad deployment or noisy tenant must never cause a global outage. Design for blast-radius isolation and static stability.
+
+**Ideal answer skeleton:**
+1. **Static stability first (Control Plane vs. Data Plane)**: During an outage, **never rely on the control plane to recover**. Control planes (launching EC2/VMs, updating Route 53 records, modifying IAM/RBAC, autoscaling nodes) have more moving parts and lower availability guarantees than data planes. Pre-provision headroom across AZs (e.g., in 3 AZs, run ≤ 66% capacity so 2 remaining AZs absorb an AZ loss immediately) and use data-plane mechanisms like **Route 53 Application Recovery Controller / Zonal Autoshift**.
+2. **Cell-based architecture**: Partition the platform into autonomous, share-nothing **cells** (each cell owns its compute, storage, and deployment ring). A thin, ultra-reliable **routing layer** maps `tenant_id` / `shard_key` to a cell. Roll out deployments **one cell at a time** (canary cell → waves) so bad code or schema migrations affect ≤ 1–5% of users.
+3. **Shuffle sharding for noisy neighbors**: Instead of assigning tenants to single shards, assign each tenant to a unique *combination* of virtual workers (e.g., 2 out of 8 workers = 28 combinations). One abusive or poisoned tenant only degrades 2/8 workers, leaving the vast majority of tenants unaffected.
+4. **Trade-off**: Cells reduce blast radius at the cost of cross-cell aggregations/joins, higher baseline idle cost (per-cell minimums), and strict operational discipline at the thin routing layer.
+
+**What the HM looks for:** Explicit distinction between **control-plane and data-plane failure modes** and concrete blast-radius math (cells + shuffle sharding) rather than generic "use Multi-AZ."
+
+---
+
+### Q1.8 — Design zero-trust edge and API security for public-facing APIs handling high-value financial/customer transactions across AWS and Azure.
+
+**Ideal answer skeleton:**
+1. **Edge & DDoS absorption**: Terminate TLS at the global edge (**CloudFront + AWS WAF + Shield Advanced** / **Azure Front Door + WAF + Azure DDoS Network Protection**). Restrict backend origins so they **cannot be bypassed** directly by IP — use CloudFront Origin Access / VPC origins / AWS managed prefix lists, or **Azure Front Door Private Link origins** + App Service/APIM IP restrictions.
+2. **API Gateway as the security choke point**: Enforce schema validation, payload size limits, rate limiting/quotas per client, and JWT signature/claims validation at **API Gateway / Azure API Management** before requests touch compute.
+3. **Authorization beyond authentication (OWASP API Top 10)**: Gateways validate *who* you are (authn), not *whether you own object #1234* (**BOLA / IDOR**). Enforce object-level authorization server-side in microservices using verified token claims, never client-supplied IDs. Use **mTLS** for B2B partner APIs and sensitive internal east-west calls.
+4. **Bot & abuse defense**: Separate human-interactive endpoints (bot management, behavioral challenges) from B2B machine APIs (mTLS + OAuth2 client credentials / workload identity).
+
+**What the HM looks for:** **Origin-bypass prevention** (WAF is useless if the ALB/APIM IP is directly reachable), distinguishing **authn at the gateway vs. BOLA/authz at the service**, and L3/L4 vs. L7 DDoS defense.
 
 ---
 
@@ -174,6 +213,119 @@
 
 ---
 
+### Q2.7 — Even with private endpoints and IAM least privilege, a compromised app or insider could spin up a personal cloud account/storage and exfiltrate data. How do you build a Data Perimeter?
+
+**Ideal answer skeleton:**
+1. **Define the 3 Data Perimeter invariants** (only *trusted identities*, from *expected networks*, accessing *trusted resources*):
+   - Stop a compromised workload inside your VPC/VNet from writing data to an attacker's external S3 bucket/Storage account.
+   - Stop an attacker with stolen corporate credentials from calling your APIs/buckets from outside your network.
+   - Stop external principals from accessing your resources even if a developer misconfigures a resource policy.
+2. **AWS implementation**:
+   - **SCPs (principal-centric guardrail)**: Deny `s3:*`, `kms:*`, etc. unless `aws:ResourceOrgID == o-xxx` (blocks exfiltration to external accounts) and enforce `aws:PrincipalOrgID` / `aws:SourceVpce` / `aws:SourceIp` with careful exceptions for AWS service principals (`aws:ViaAWSService`, `aws:PrincipalIsAWSService`).
+   - **Resource Control Policies (RCPs — resource-centric guardrail)**: Centrally cap maximum permissions on S3, STS, KMS, SQS, Secrets Manager, ECR across the Org using `aws:PrincipalOrgID` and `aws:SourceOrgID` — prevents **cross-service confused deputy** attacks without editing every bucket policy.
+   - **VPC Endpoint Policies**: Restrict which principals and target resource Org IDs can traverse the endpoint.
+3. **Azure implementation**:
+   - **Azure Network Security Perimeter (NSP)**: Group PaaS resources (Storage, Key Vault, SQL, Cosmos DB, Event Hubs) into a logical perimeter with explicit inbound/outbound rules to block exfiltration (roll out in **Learning Mode** before **Enforced Mode**, and watch service constraints such as Sentinel workspace or Azure Backup exclusions).
+   - **Azure Policy + Private Link + Entra Tenant Restrictions (v2)**: Deny public network access on PaaS, disable SAS/Shared Key (`allowSharedKeyAccess: false`), and enforce Entra Tenant Restrictions so corporate devices/networks cannot authenticate to external tenants.
+
+**What the HM looks for:** Knowing that **IAM least privilege alone doesn't stop data exfiltration to an attacker-controlled resource**, naming **RCPs + `aws:SourceOrgID` (confused deputy)** on AWS and **Network Security Perimeter + Tenant Restrictions** on Azure.
+
+---
+
+### Q2.8 — Design a ransomware-resilient ("cyber recovery") architecture for core databases and object stores — assuming an attacker compromises a Domain Admin or Cloud Account/Subscription Owner.
+
+**Ideal answer skeleton:**
+1. **Separate disaster recovery from cyber recovery**: Geo-replication and standard snapshots **do not protect against ransomware or rogue admins** — deletions, corruptions, and key revocations propagate or get wiped immediately.
+2. **Immutable, logically air-gapped vaulting + Multi-Party Authorization**:
+   - *AWS*: **AWS Backup Logically Air-Gapped Vault** in a dedicated **Data Bunker account** (auto-enabled Vault Lock in **Compliance mode**, encrypted with separate/AWS-owned keys so deleting a CMK can't brick recovery), protected by **Multi-Party Approval (MPA)** via AWS Organizations so recovery requires quorum approval into an isolated **Recovery account** even if the primary account is compromised. Pair with S3 Object Lock (Compliance mode).
+   - *Azure*: **Immutable Vault** on Recovery Services / Backup Vault (locked so retention cannot be shortened), protected by **Azure Backup Resource Guard (Multi-User Authorization / MUA)** placed in a **separate Azure subscription or separate Microsoft Entra tenant** managed by a distinct security team via PIM — a compromised Backup Admin cannot disable soft-delete or purge recovery points.
+3. **Clean-room ("isolated recovery environment") workflow**: Never restore straight back into a potentially compromised prod VPC/VNet. Restore into an isolated **Forensics/Recovery account**, scan for persistence/malware/IOCs, rebuild infra from verified IaC and golden images, then cut over.
+4. **Control-plane resilience**: Maintain hardware-key **break-glass accounts** (excluded from federation/Conditional Access, high-severity alert on any use) and **IAM Identity Center multi-Region replication** / backup direct SAML federation in case the primary IdP is attacked.
+
+**What the HM looks for:** Designing for **compromised admin / control-plane takeover**, specifically citing **MPA / Resource Guard (cross-tenant MUA)**, **Compliance-mode immutability**, and **clean-room recovery** rather than "enable backups."
+
+---
+
+### Q2.9 — Design multi-tenant Kubernetes security (EKS and AKS) for regulated workloads running alongside internal microservices.
+
+**Ideal answer skeleton:**
+1. **Control-plane & API server hardening**: Disable public API server endpoints (or strictly IP-allowlist + **AKS API Server VNet Integration** / private EKS endpoint). Integrate cluster RBAC with **EKS Access Entries / IAM** or **Microsoft Entra ID RBAC**; eliminate static `kubeconfig` and overly broad `cluster-admin` bindings.
+2. **Workload identity without static secrets**:
+   - *AWS*: **EKS Pod Identity** (preferred over legacy IRSA — avoids per-cluster IAM OIDC provider limits of 100/account, eliminates trust-policy size sprawl, and supports **IAM role session tags** for multi-tenant ABAC).
+   - *Azure*: **Microsoft Entra Workload ID** (federated OIDC with Kubernetes service account tokens, replacing deprecated `aad-pod-identity`).
+   - Mount secrets dynamically via **Secrets Store CSI Driver** (ASCP / Azure Key Vault provider) instead of storing long-lived secrets in `etcd`; encrypt `etcd` with CMK/KMS.
+3. **Pod, network & admission isolation**:
+   - Enforce **Pod Security Standards (Restricted)** + **Kyverno / OPA Gatekeeper** (Azure Policy for AKS) to block privileged containers, `hostPath`, `:latest` tags, and unsigned images.
+   - Zero-trust east-west: **Cilium / Calico NetworkPolicies** (default-deny per namespace) + service mesh mTLS where L7 identity-based auth is required.
+   - **Hard multi-tenancy boundary**: Namespaces + RBAC + NetworkPolicies are *soft* isolation (shared Linux kernel). For untrusted or strictly regulated tenants, isolate at the **node pool (taints/tolerations), Kata Containers / Firecracker microVMs, or separate clusters per tenant/tier**.
+4. **Image & runtime defense**: Minimal/distroless images, private registries (ECR/ACR) via private endpoints, continuous CVE scanning + runtime threat detection (**GuardDuty EKS Runtime Monitoring / Defender for Containers**).
+
+**What the HM looks for:** Knowing **namespaces are not a hard security boundary** (shared kernel), preferring **EKS Pod Identity over IRSA**, and layering **admission control + network policy + runtime detection**.
+
+---
+
+### Q2.10 — Secure an enterprise CI/CD and software supply chain (from commit to production) against dependency poisoning and runner compromise.
+
+**Ideal answer skeleton:**
+1. **Zero static cloud credentials in CI**: Use **OIDC Workload Identity Federation** (GitHub Actions / Azure DevOps / GitLab OIDC → AWS STS `AssumeRoleWithWebIdentity` or Entra ID Federated Identity Credentials). Scope `sub` claims strictly to `repo + protected branch/environment` (e.g., `environment:production`) — never allow wildcards across an org or PR branches.
+2. **Runner & build isolation (SLSA Build L2 → L3)**: Ephemeral, single-use hardened runners in private subnets (no persistent state between jobs). Separate **build/PR** trust from **deploy** trust so a compromised `npm install` or pull-request check cannot access prod deploy roles or signing keys.
+3. **Dependency & artifact integrity**:
+   - Private artifact proxies/registries (CodeArtifact / Azure Artifacts) with lockfile/hash pinning to stop dependency confusion and typosquatting.
+   - Generate **SBOMs** (CycloneDX/SPDX) and **SLSA provenance**, and **cryptographically bind** the SBOM to the image digest inside a signed **in-toto Statement** (not just an unsigned OCI referrer).
+   - Sign container images/artifacts via HSM-backed managed signing (**AWS Signer + ECR Managed Signing / Sigstore Cosign**).
+4. **Admission-time verification**: Production clusters/pipelines verify signatures and provenance *before* allowing deployment (**Kyverno / Notation / Ratify** on EKS/AKS) — "verify at deploy time, not just scan at build time."
+
+**What the HM looks for:** Tightly scoped OIDC `sub` claims, separating PR-build from prod-deploy trust boundaries, and **cryptographic binding + deploy-time admission verification** (SLSA thinking, not just "run a scanner in CI").
+
+---
+
+### Q2.11 — Process ultra-sensitive data (multi-party financial/healthcare datasets or proprietary LLM weights) where even cloud admins or the cloud provider must not read data in memory. How do you architect this?
+
+**Ideal answer skeleton:**
+1. **Frame the gap**: Standard encryption protects *data at rest* (KMS/Key Vault) and *data in transit* (TLS). Neither protects **data in use** (plaintext in RAM/CPU).
+2. **Confidential Computing (Hardware TEEs)**:
+   - *AWS*: **AWS Nitro Enclaves** — isolated, hardened VMs carved off a parent EC2 instance with **no persistent storage, no interactive shell, and no network access** (communicates only via local `vsock` + `vsock-proxy`).
+   - *Azure*: **Azure Confidential VMs / Confidential Containers (ACI/AKS)** backed by **AMD SEV-SNP / Intel TDX** (and Confidential GPUs for AI inference), providing hardware-encrypted memory and a hardware root of trust.
+3. **Cryptographic attestation & key release**: Never bake plaintext secrets into the enclave/container image. Instead:
+   - Build a measured image → generate cryptographic measurements (**PCR0/PCR1/PCR2** on Nitro; **Microsoft Azure Attestation (MAA)** claims on Azure).
+   - Bind **AWS KMS key policies** (`kms:RecipientAttestation:ImageSha384 / PCR0`) or **Azure Key Vault Managed HSM Secure Key Release (SKR)** policies so KMS *only* releases decryption keys to an enclave presenting a hypervisor/hardware-signed attestation matching that exact code measurement.
+4. **Trade-offs**: Higher compute cost, harder observability/debugging (no SSH/agents inside TEEs), CI/CD complexity updating PCRs on releases, and constrained GPU/service support. Reserve strictly for "trust-no-operator" threat models.
+
+**What the HM looks for:** Explaining **cryptographic attestation + KMS/Managed HSM key release** (how the enclave proves *what code it is running* before receiving keys), plus knowing when *not* to pay this complexity tax.
+
+---
+
+### Q2.12 — Design identity and access governance across a hybrid AWS + Azure estate without custom-role sprawl, static cross-cloud keys, or SAS-token risks.
+
+**Ideal answer skeleton:**
+1. **Single Workforce IdP + Cross-Cloud Workload Federation**:
+   - *Workforce*: **Microsoft Entra ID** as single IdP → federates into **AWS IAM Identity Center** (SCIM + SAML) with **Entra PIM** for JIT elevation; enable **IAM Identity Center multi-Region replication** + emergency direct SAML/break-glass for IdP/region resilience.
+   - *Workloads (AWS ↔ Azure)*: Zero client secrets. Use **Entra Workload Identity Federation** (AWS STS / IAM Outbound Identity Federation token → Entra Federated Credential) for AWS workloads calling Azure, and **AWS IAM OIDC Identity Provider** (`sts.windows.net/{tenant-id}`) for Azure workloads/pipelines calling AWS STS.
+2. **Replace role/SAS explosion with ABAC**:
+   - *Azure*: Eliminate long-lived Storage SAS tokens; enforce **Entra ID auth + Azure ABAC (role assignment conditions)** on Storage (`@Resource[...blobs/tags:Project] StringEquals @Principal[...CustomSecurityAttribute]`) to avoid hitting subscription role-assignment limits.
+   - *AWS*: Use **IAM ABAC with Principal/Session Tags** (`aws:PrincipalTag/project == aws:ResourceTag/project`), especially paired with **IAM Identity Center** or **EKS Pod Identity**, so one permission set/role scales across hundreds of projects.
+3. **Structural governance awareness (AWS vs. Azure)**:
+   - *AWS*: **Organizations → OUs → Accounts** (hard billing/IAM blast-radius isolation) governed by **SCPs + RCPs**.
+   - *Azure*: **Entra Tenant → Management Groups → Subscriptions → Resource Groups** governed by **Azure Policy** + **RBAC inheritance**. Because one Entra Tenant spans all subscriptions, compromising Entra Global Admin / Privileged Role Admin is tenant-wide — strictly separate **Entra roles** from **Azure RBAC** and minimize subscription `Owner` assignments.
+
+**What the HM looks for:** Bidirectional **secretless OIDC federation**, **ABAC over role sprawl**, and sharp awareness of the **Azure Entra Tenant vs. AWS Organization structural difference**.
+
+---
+
+### Q2.13 — Design centralized security telemetry, SIEM, and automated incident response across 100+ AWS accounts and Azure subscriptions without blowing up the logging budget.
+
+**Ideal answer skeleton:**
+1. **Separate the "detection/compliance plane" from the "SOC SIEM hot tier"**: Ingesting *everything* (all VPC Flow Logs, DNS logs, verbose PaaS diagnostics) straight into Sentinel/Splunk is the fastest way to blow the security budget.
+2. **Three-tier telemetry architecture**:
+   - *Tier 1 — Immutable Compliance Archive (cheap)*: Centralize **CloudTrail Org Trail, AWS Config, VPC Flow Logs** into an immutable S3 Log Archive bucket (Object Lock) and **Azure Activity Logs / Entra logs** into immutable Storage/ADLS Gen2 (or **Microsoft Sentinel Data Lake / Auxiliary Logs**). Query ad-hoc during forensics via Athena/OpenSearch/KQL.
+   - *Tier 2 — Cloud-native threat detection (filtered signals)*: Enable **GuardDuty + Security Hub (CSPM)** across AWS Org and **Microsoft Defender for Cloud** across Azure Management Groups — forward *high-signal findings and control-plane audit events* to the central SIEM (**Microsoft Sentinel** or Splunk/Datadog).
+   - *Tier 3 — Normalized schema**: Use **Amazon Security Lake (OCSF)** / normalized connectors so multi-cloud detections (impossible travel, IAM policy tampering, public bucket exposure) correlate across AWS and Azure in one place.
+3. **Automated containment (SOAR) with guardrails**: Auto-remediate low-risk drift (re-enable S3 Block Public Access, close `0.0.0.0/0` SSH/RDP NSGs) and auto-quarantine compromised workloads (snapshot EBS/disk, attach isolation SG/NSG, revoke active STS/Entra sessions) — **never auto-delete evidence** and keep human-in-the-loop for destructive prod shutdowns.
+
+**What the HM looks for:** **Cost-tiered telemetry** (cold immutable archive vs. hot SIEM), **evidence preservation during automated containment**, and normalizing multi-cloud signals (OCSF/Security Lake + Sentinel/Defender).
+
+---
+
 ## TOPIC 3 — AI & GenAI Integration
 
 ### Q3.1 — Design a secure enterprise Copilot: staff query 10 years of confidential documents (HR, legal, finance).
@@ -243,6 +395,20 @@
 
 ---
 
+### Q3.6 — Design an Enterprise AI Gateway / Control Plane across AWS Bedrock and Azure OpenAI that enforces DLP, cost attribution, model failover, and compliance logging.
+
+**Ideal answer skeleton:**
+1. **Why a central AI Gateway**: Teams calling model endpoints directly bypass DLP, leak prompts, fail during regional model throttling (`429`), and break FinOps visibility. Route all app → LLM traffic through an internal gateway (**Azure API Management GenAI Gateway / Bedrock Guardrails + Envoy AI Gateway or LiteLLM**).
+2. **Core capabilities in the request path**:
+   - *Auth & Identity*: Apps authenticate via Managed Identity / IAM Role / Entra token (no shared developer API keys); gateway propagates `tenant_id`, `cost_center`, and `user_id`.
+   - *Safety & DLP*: Pre-LLM **PII redaction/tokenization** and **prompt-injection classifiers**; post-LLM **groundedness/toxicity guardrails** before returning responses.
+   - *Resilience & Routing*: Multi-region / multi-provider routing (e.g., Azure OpenAI Provisioned Throughput primary → pay-as-you-go overflow → AWS Bedrock fallback) with **token-bucket rate limiting** per consumer and semantic/prompt caching.
+3. **Compliance logging without creating a toxic data lake**: Log operational metadata (tokens, latency, model, user, safety flags) centrally; encrypt full prompt/response audit payloads with per-domain CMK, short retention TTL, PII-masked, and strict RBAC + audit alerts on log access.
+
+**What the HM looks for:** Solving **rate-limit/PTU throttling failover**, **token-based rate limiting** (not just RPS), and keeping **prompt logs from becoming an unencrypted shadow database of company secrets**.
+
+---
+
 ## TOPIC 4 — Data, Resilience & Cost
 
 ### Q4.1 — DR for a stateful platform: RPO 5 min, RTO 1 hour, plan *proven* quarterly.
@@ -282,6 +448,19 @@
 
 ---
 
+### Q4.4 — You inherit a multi-account AWS and multi-subscription Azure estate with high cross-AZ/egress bills and recurring regional quota surprises during failovers. How do you architect FinOps + Resilience together?
+
+**Ideal answer skeleton:**
+1. **Treat network topology as a FinOps lever**: Cross-AZ data transfer, NAT Gateway processing, and cross-region replication silently consume 20–40% of many cloud bills.
+   - *AWS*: Deploy **S3/DynamoDB Gateway Endpoints** (free) before Interface Endpoints; use **AZ-aware routing** (ALB target group zonal affinity, EKS Topology Aware Routing, or zonal cells) to cut unnecessary cross-AZ chatter.
+   - *Azure*: Minimize cross-zone VNet peering charges for chatty tiers, consolidate redundant NVAs into Azure Firewall/Private Link cleanly, and route PaaS directly to avoid WAN/NAT hairpinning.
+2. **Commitments vs. elasticity**: Cover steady-state baseline with **Compute Savings Plans / Azure Reservations** centrally; enforce **FinOps tagging + AWS Budgets / Azure Cost Management anomaly alerts** via Policy/SCPs.
+3. **Quota & capacity governance as a DR requirement**: Track quotas proactively (**AWS Service Quotas + Trusted Advisor**, **Azure Quota API**) and hold **On-Demand Capacity Reservations / Azure Capacity Reservations / OpenAI PTUs** for Tier-0 DR regions — a DR failover fails if the target region lacks compute or GPU capacity when every customer fails over at once.
+
+**What the HM looks for:** Connecting **networking architecture directly to cost** (NAT Gateway / cross-AZ / Gateway vs. Interface endpoints) and spotting the classic DR blind spot: **DR fails if target-region quotas/capacity aren't reserved**.
+
+---
+
 ## TOPIC 5 — Behavioral & Leadership
 
 Five stories you must have ready (they map to the questions this role always asks):
@@ -308,7 +487,7 @@ Five stories you must have ready (they map to the questions this role always ask
 
 ## B. The Whiteboard Framework (use on EVERY design question)
 
-1. **Clarify (3–5 min)**: scale, users, latency, RTO/RPO, compliance, budget, team. *Asking these questions is itself scoring — never skip.*
+1. **Clarify (3–5 min)**: scale, users, latency, RTO/RPO, compliance, budget, team — this is requirements elicitation, and almost all of it is NFRs (see section F). *Asking these questions is itself scoring — never skip.*
 2. **Sketch the happy path** at high level: edge → compute → data.
 3. **Break it**: "what fails here?" — region by region, dependency by dependency.
 4. **Weave security continuously**: identity, network, data, audit — don't wait for a "security phase."
@@ -342,6 +521,136 @@ Five stories you must have ready (they map to the questions this role always ask
 - [ ] Research the company's actual cloud footprint (job posting, engineering blog, LinkedIn, case studies) — tailor every answer to *their* stack.
 - [ ] Be ready to draw from memory, in 5 minutes, on a plain whiteboard: **landing zone, RAG architecture, hybrid connectivity**.
 - [ ] Know the **EU AI Act risk tiers** and one recent cloud security incident — current-events fluency is expected at this level.
+
+## F. Functional vs Non-Functional Requirements (FRs vs NFRs)
+
+### The one-line distinction
+
+- **Functional requirements (FRs)** describe **what the system must do** — the behaviours and features. They are the *verbs* of the system.
+- **Non-functional requirements (NFRs)** describe **how well it must do it** — the qualities, constraints, and measurable thresholds. They are the *adjectives and numbers* of the system.
+
+A useful mental model: **FRs define the scope of the box; NFRs define the shape and quality of the box.** FRs decide *whether* you build something; NFRs decide *how* you build it — and in cloud architecture, NFRs are where most design and cost decisions come from.
+
+### Side-by-side
+
+| | Functional requirements (FRs) | Non-functional requirements (NFRs) |
+|---|---|---|
+| Question answered | *What does it do?* | *How well / under what constraints?* |
+| Form | Behaviour, feature, action | Quality attribute, measurable threshold, constraint |
+| Example | "A customer can place an order." | "p95 order-placement latency < 200 ms at 5,000 req/s." |
+| Typical phrasing | "The system shall allow X to do Y." | "The system shall achieve [metric] under [condition]." |
+| Test question | Does the behaviour exist and produce the right outcome? | Does it meet the stated number/target? |
+| Scope | Usually feature- or story-specific | Usually system-wide and cross-cutting |
+| Drives | Product backlog, feature work | Architecture, service selection, cost, SLOs |
+| Failure mode | Feature missing / wrong behaviour | System "works" but is too slow, too costly, or insecure |
+
+### The two tests that separate them
+
+1. **Feature vs quality:** *"Is this describing an ability or a level of quality?"* — "Users can upload a file" = FR. "Uploads must complete in < 5 s for files up to 100 MB" = NFR.
+2. **Measurability:** if a requirement contains a number, threshold, or constraint, it is almost certainly an NFR. If it can be demonstrated as a pass/fail behaviour, it is an FR.
+
+**Subtle case — same area, different type:**
+
+- "The system must record every admin action in an audit log." → **FR** (the capability must exist).
+- "Audit logs must be immutable and retained for 7 years." → **NFR / constraint** (a quality of that capability).
+- "The application must run on AWS in the EU region." → **constraint** (a type of NFR — a technical/organisational limitation).
+
+### The NFR checklist (categories worth knowing)
+
+When someone says "non-functional", they usually mean one of these. Each needs a *number and a condition* to be testable:
+
+| Category | Vague (bad) | Measurable NFR (good) |
+|---|---|---|
+| **Performance** | "It's fast" | "p95 API latency < 200 ms under 10k concurrent users" |
+| **Scalability / elasticity** | "It scales" | "Handle 10× peak traffic within 60 s of spike" |
+| **Availability / reliability** | "Highly available" | "99.99% monthly availability (≤ 4.3 min downtime)" |
+| **Recoverability / DR** | "We have backups" | "RPO ≤ 5 min, RTO ≤ 1 h, proven quarterly" |
+| **Security** | "It's secure" | "No public endpoints; all data encrypted at rest with CMK; MFA enforced" |
+| **Compliance / residency** | "GDPR compliant" | "PII stays in EU; data deleted within 30 days of request" |
+| **Maintainability / operability** | "Easy to run" | "New service deployable in < 1 day using golden-path pipeline" |
+| **Observability** | "We log things" | "100% of requests traced end-to-end; alert in < 2 min on SLO burn" |
+| **Cost / FinOps** | "It's cheap" | "≤ $0.02 cost per processed order; cost/unit trend flat YoY" |
+| **Usability / accessibility** | "User-friendly" | "WCAG 2.2 AA; page interactive in < 2.5 s on 4G" |
+
+Rule of thumb: **an NFR that cannot be measured cannot be tested, and therefore is not a requirement — it is a wish.**
+
+### Worked example 1 — E-commerce checkout (classic)
+
+**FRs (what it does):**
+
+1. Customer can add items to a cart.
+2. Customer can pay by card and receive a confirmation email.
+3. Admin can view and refund orders.
+
+**NFRs (how well):**
+
+1. Checkout p95 latency < 1.5 s; payment API p99 < 3 s.
+2. 99.95% availability; 0 orders lost (at-least-once processing with idempotent consumers).
+3. RPO ≤ 1 min, RTO ≤ 15 min for the order database.
+4. Card data never touches application storage (PCI-DSS scope reduction).
+5. Support a 10× Black Friday spike without manual scaling.
+6. Cost per order ≤ $0.05.
+
+Notice the NFRs do *not* describe any feature — yet they determine the queueing, replication, autoscaling, and tokenisation design.
+
+### Worked example 2 — Mapping directly to this playbook
+
+The questions in this playbook are essentially prompts whose **requirements are mostly NFRs**:
+
+| Playbook question | Functional requirement(s) | Non-functional requirement(s) |
+|---|---|---|
+| **Q1.1 Global app** | Users can browse and order from anywhere | p95 < 100 ms globally, RPO ≈ 0, 99.99% availability, active-active multi-region, "unlimited budget" (a fake constraint to challenge) |
+| **Q1.2 Regulated landing zone** | Teams can provision workloads; workloads can be deployed via IaC | Account segregation, private endpoints only, encryption with CMK, EU residency, immutable audit trail, SCPs/policy deny public access |
+| **Q1.3 Order platform** | Accept and process orders; emit events | 10× burst absorption, 70% idle → pay-per-use, predictable cost, idempotency (at-least-once), DLQ handling |
+| **Q1.5 Hybrid connectivity** | On-prem systems reach cloud resources | Low latency, no public internet, redundant links from two providers, monitored BGP failover, documented degradation RTO |
+| **Q2.6 AI chatbot** | Users get support answers | Prompt-injection resistance, PII redaction, per-user token budgets, full prompt/response audit, tenant-scoped retrieval |
+| **Q3.1 Enterprise Copilot** | Staff query 10 years of docs with citations | ACL-aware retrieval (users only see what they may see), residency, no-training guarantees, hallucination thresholds |
+| **Q4.1 DR** | Platform recovers after region loss | RPO 5 min, RTO 1 h, quarterly game-day proof |
+| **Q4.2 Cost audit** | — | Cost per transaction trending flat; +40% bill vs +10% revenue |
+
+The interview signal this playbook keeps emphasising — *"lead with requirements and trade-offs instead of service names"* — is literally: **restate the FRs, then make the NFRs explicit and quantified, then show which NFRs conflict.**
+
+### Worked example 3 — A single NFR driving architecture
+
+> **NFR:** "99.99% availability."
+
+That one number forces a decision chain: single-region → multi-AZ → active-active multi-region → global database replication strategy → conflict resolution → cost ~10× higher. Which is exactly why Q1.1 says *"ask what failure actually costs the business"* — because NFRs are **trade-offs against cost**, not free upgrades.
+
+### Why this matters at senior level (and in these interviews)
+
+1. **NFRs are the architecture.** FRs tell you *what* to build (mostly product work); NFRs tell you *which design survives* (availability, consistency, security, cost). Two systems with identical FRs can have completely different architectures purely because of NFRs.
+2. **NFRs conflict with each other.** Strong consistency vs availability/latency (CAP), security vs developer velocity (Q2.5), cost vs resilience (Q4.1), AI capability vs data-exfiltration risk (Q2.6/Q3.1). A senior architect's job is to surface those conflicts and price them.
+3. **The whiteboard framework starts here (section B).** "Clarify (3–5 min): scale, users, latency, RTO/RPO, compliance, budget" is *requirements elicitation* — almost all of it NFRs. Asking for those numbers is scored.
+4. **Trap questions are NFR-trap questions.** "How many 9s do you need?" → derive from business cost of downtime. "Unlimited budget" → ask what failure costs. "Just use Kubernetes" / "never use managed services" → depends on team-maturity and operational-budget NFRs.
+5. **The senior answer always ends in numbers.** "Rotate the key" (FR-level fix) vs "eliminate the category of static secrets" (systemic NFR-level fix). "Make it fast" vs "p95 < 200 ms." Numbers make you testable and credible.
+
+### Common mistakes to avoid
+
+- **Unquantified NFRs:** "high availability", "fast", "secure", "scalable" — unmeasurable, therefore unverifiable.
+- **Missing the *condition*:** "p95 < 100 ms" means nothing without "under X concurrent users / at Y requests per second."
+- **Treating security/observability as a phase** rather than a cross-cutting NFR (this playbook says "weave security continuously").
+- **Forgetting constraints:** region restrictions, existing IdP, mandated tooling, team size, budget caps — the "non-functional" requirements that are really *design constraints*.
+- **Assuming NFRs are free:** every 9, every ms, every compliance control has a cost; state the trade-off aloud.
+- **Listing NFRs without prioritisation:** in reality they compete; say which ones are must-have vs nice-to-have.
+
+> **Interview rule:** *Restate the FRs; quantify the NFRs; name the conflict and the cost.*
+
+---
+
+## G. AWS vs. Azure Architecture Translation Cheat Sheet
+
+Interviewers for dual-cloud roles love asking: *"How would you redesign this AWS architecture in Azure (or vice versa) — and where does the 1:1 mapping break?"*
+
+| Capability | AWS | Azure | Crucial Senior "Gotcha" (Where 1:1 Mapping Breaks) |
+|---|---|---|---|
+| **Org & Isolation Boundary** | AWS Org → OUs → **Accounts** | Entra Tenant → Mgmt Groups → **Subscriptions** → Resource Groups | AWS Accounts are hard IAM/network/billing silos. Azure Subscriptions all share **one Entra Tenant** (guard Entra Global Admin & cross-sub RBAC carefully). |
+| **Preventative Guardrails** | **SCPs** (principals) + **RCPs** (resources) | **Azure Policy** (`Deny`, `DeployIfNotExists`, `Modify`) | AWS SCPs/RCPs *never* affect the Management Account; Azure Policy can remediate/auto-deploy (`DINE`), not just deny. |
+| **Workload Identity (K8s)** | **EKS Pod Identity** (or IRSA) | **Entra Workload ID** (OIDC) | Prefer EKS Pod Identity over IRSA to avoid per-cluster IAM OIDC provider limits (100/account) & enable session tags. |
+| **Private PaaS Perimeter** | VPC Endpoints + **RCPs / Data Perimeter** | Private Link + **Network Security Perimeter (NSP)** | Central Private Link DNS breaks if auto-managed PHZs stay in the Hub VPC (AWS) or if workload teams create conflicting `privatelink.*` zones (Azure). |
+| **Ransomware Vault Lock** | **Logically Air-Gapped Vault + MPA** | **Immutable Vault + Resource Guard (MUA)** | Put Azure Resource Guard in a *separate tenant/subscription*; put AWS Logically Air-Gapped Vault in a dedicated Data Bunker account with MPA. |
+| **Global L7 Ingress** | CloudFront + WAF + Global Accelerator | **Azure Front Door** (+ Private Link origins) | Global Accelerator gives static Anycast IPs for TCP/UDP; Front Door is L7 HTTP(S) Anycast and can reach private origins directly via Private Link. |
+| **Fine-Grained Data Auth** | IAM **ABAC** (Session/Principal Tags) | **Azure ABAC** (RBAC Role Conditions) | Azure ABAC conditions only *filter down* allowed actions (no explicit `Deny` in conditions, unlike AWS IAM/SCP/RCP). |
+| **Confidential Compute** | **AWS Nitro Enclaves** + KMS PCR attestation | **Confidential VMs/Containers** + MAA + Managed HSM SKR | Nitro Enclaves have zero network/storage (`vsock` only); Azure Confidential VMs/ACI run standard OS/containers inside AMD SEV-SNP / Intel TDX encrypted memory. |
 
 ---
 
