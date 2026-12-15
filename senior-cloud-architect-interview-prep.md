@@ -10,11 +10,16 @@
 3. [Topic 3 — AI & GenAI Integration](#topic-3--ai--genai-integration)
 4. [Topic 4 — Data, Resilience & Cost](#topic-4--data-resilience--cost)
 5. [Topic 5 — Behavioral & Leadership](#topic-5--behavioral--leadership)
+   - [Story 5.1 — Most Complex Architecture Designed](#story-51--most-complex-architecture-designed-multi-region-hybrid-settlement-platform)
+   - [Story 5.2 — A Design That Failed or Underperformed](#story-52--a-design-that-failed-or-underperformed-centralized-inspection-bottleneck--cost-spike)
+   - [Story 5.3 — Security Incident / Near-Miss Led](#story-53--a-security-incident-or-near-miss-led-leaked-ci-credential--org-wide-oidc-cutover)
+   - [Story 5.4 — Stakeholder Conflict Over Architecture](#story-54--conflict-with-a-senior-stakeholder-defusing-a-cloud-agnostic-multi-cloud-mandate)
+   - [Story 5.5 — AI / GenAI Initiative Shipped](#story-55--an-ai--genai-initiative-driven-enterprise-ai-gateway--acl-aware-rag-platform)
 6. [General Guidance](#general-guidance)
    - [A. STAR Method at Senior Level](#a-star-method--done-at-senior-level)
-   - [B. Whiteboard Framework](#b-the-whiteboard-framework)
+   - [B. Whiteboard Framework](#b-the-whiteboard-framework-use-on-every-design-question)
    - [C. Trap Questions](#c-trap-questions--how-not-to-fail-them)
-   - [D. Questions You Ask](#d-questions-you-ask)
+   - [D. Questions You Ask](#d-questions-you-ask-ranked-by-impressiveness)
    - [E. Final-Week Checklist](#e-final-week-prep-checklist)
    - [F. Functional vs Non-Functional Requirements](#f-functional-vs-non-functional-requirements-frs-vs-nfrs)
    - [G. AWS vs. Azure Architecture Translation Cheat Sheet](#g-aws-vs-azure-architecture-translation-cheat-sheet)
@@ -463,15 +468,127 @@
 
 ## TOPIC 5 — Behavioral & Leadership
 
-Five stories you must have ready (they map to the questions this role always asks):
+Five stories you must have ready (they map to the questions this role always asks, structured using the **STAR + L** method in [Section A](#a-star-method--done-at-senior-level)):
 
 | # | Story | Question it answers | Must contain |
 |---|-------|--------------------|--------------|
-| 1 | Most complex architecture you designed | "Tell me about your most complex design" | Scale numbers, a conscious trade-off, the outcome |
-| 2 | A design that failed or underperformed | "Tell me about a failure" | Root cause without blaming, what changed in *your method* |
-| 3 | A security incident or near-miss you led | "Security is critical here — tell me about…" | Order of operations, systemic fix, platform-wide change |
-| 4 | Conflict with a stakeholder over a decision | "Disagree with a VP/PM/client?" | You listened first, data/evidence, resolution *and the relationship* |
-| 5 | An AI initiative you drove or shaped | "What's your AI experience?" | Concrete: what you built/decided, governance added, measurable result |
+| [5.1](#story-51--most-complex-architecture-designed-multi-region-hybrid-settlement-platform) | Most complex architecture you designed | "Tell me about your most complex design" | Scale numbers, a conscious trade-off, the outcome |
+| [5.2](#story-52--a-design-that-failed-or-underperformed-centralized-inspection-bottleneck--cost-spike) | A design that failed or underperformed | "Tell me about a failure" | Root cause without blaming, what changed in *your method* |
+| [5.3](#story-53--a-security-incident-or-near-miss-led-leaked-ci-credential--org-wide-oidc-cutover) | A security incident or near-miss you led | "Security is critical here — tell me about…" | Order of operations, systemic fix, platform-wide change |
+| [5.4](#story-54--conflict-with-a-senior-stakeholder-defusing-a-cloud-agnostic-multi-cloud-mandate) | Conflict with a stakeholder over a decision | "Disagree with a VP/PM/client?" | You listened first, data/evidence, resolution *and the relationship* |
+| [5.5](#story-55--an-ai--genai-initiative-driven-enterprise-ai-gateway--acl-aware-rag-platform) | An AI initiative you drove or shaped | "What's your AI experience?" | Concrete: what you built/decided, governance added, measurable result |
+
+---
+
+### Story 5.1 — Most Complex Architecture Designed (Multi-Region Hybrid Settlement Platform)
+> **Prompt:** *"Tell me about the most complex cloud architecture you designed end-to-end."*
+> **Technical cross-references:** Q1.1, Q1.2, Q1.6, Q1.7, Q4.1
+
+- **S/T — Situation & Task (20%):**
+  At a regulated B2B payments platform processing ~$14B/year across 45 microservices, we needed to migrate our core settlement engine from a single-region legacy footprint into a multi-region AWS + Azure hybrid estate to meet Tier-1 bank SLAs (**99.99% availability, RPO < 60 s, RTO < 15 min, PCI-DSS v4.0**) without freezing feature delivery across 18 engineering squads. As Lead Cloud Architect, my task was to own the landing-zone topology, cross-cloud network/DNS architecture, and stateful multi-region failover design.
+- **A — Action (60% — first-person ownership):**
+  1. **Challenged the "active-active everywhere" ask:** Product and Sales initially asked for multi-master active-active writes across all databases. **I** modeled the distributed-transaction and reconciliation risks on double-entry financial ledgers and aligned the VP of Engineering and Chief Risk Officer on a **split consistency architecture**: active-active stateless edge/compute across `us-east-1` and `us-west-2` using **DynamoDB Global Tables** strictly for idempotency tokens, paired with **single-writer Aurora PostgreSQL Global Database** (write-forwarding + automated <60 s regional promotion) for authoritative ledger writes.
+  2. **Eliminated enterprise networking & PrivateLink DNS traps:** Across 60+ spoke VPCs, **I** designed a centralized Inspection VPC on AWS Transit Gateway with **Appliance Mode enabled** to prevent stateful AWS Network Firewall drops on asymmetric cross-AZ return paths. **I** disabled auto-managed Private DNS on shared VPC endpoints, hosted centralized Route 53 Private Hosted Zones shared via RAM/Route 53 Profiles, and bridged hybrid resolution to Azure (`privatelink.*`) via Route 53 Inbound/Outbound Resolver endpoints over dual-provider Direct Connect + ExpressRoute circuits.
+  3. **Designed for static stability over control-plane hope:** Rather than relying on autoscaling or control-plane mutations during a regional outage, **I** enforced 3-AZ capacity headroom (≤ 65% steady-state utilization) and automated traffic shifting via **Route 53 Application Recovery Controller (ARC)** data-plane routing controls, verified in quarterly chaos game days.
+- **R — Result (20%):**
+  - Migrated 100% of Tier-1 settlement volume with **zero customer-facing downtime**.
+  - Delivered **99.994% measured availability** over 18 months and proved a **9-minute RTO / <3-second RPO** across live quarterly regional failover drills.
+  - Passed PCI-DSS v4.0 assessment with **zero architectural findings**, unblocking **$22M in enterprise banking ARR**.
+- **L — Learning (The Senior Upgrade):**
+  - "Active-active" from executives usually means *"zero business disruption,"* not multi-master database topology. Since this project, **I** never design a multi-region data tier without putting a **consistency vs. financial-reconciliation trade-off matrix** in front of business stakeholders during week one—separating stateless edge active-active from stateful ledger authority.
+- **Follow-up Probe Armor (How you survive HM deep-dives):**
+  - *"Why not DynamoDB Global Tables or Cosmos DB multi-master for the ledger itself?"* → Last-Writer-Wins (LWW) conflict resolution under replication lag can silently overwrite concurrent multi-leg balance mutations; financial settlement requires strict serializable ACID guarantees.
+  - *"What broke in your first DR game day?"* → Connection storms exhausting database connections in the promoted region and unreserved regional NAT/compute quotas—fixed by introducing RDS Proxy connection pooling and pre-provisioned target-region capacity reservations.
+
+---
+
+### Story 5.2 — A Design That Failed or Underperformed (Centralized Inspection Bottleneck & Cost Spike)
+> **Prompt:** *"Tell me about an architectural decision you made that failed or underperformed."*
+> **Technical cross-references:** Q1.6, Q2.7, Q4.2, Q4.4
+
+- **S/T — Situation & Task (20%):**
+  While scaling a multi-subscription Azure and multi-account AWS data analytics SaaS platform (85+ VNets/VPCs, ~120 TB/day ingested), Security mandated deep network inspection prior to a SOC 2 Type II audit window. Under time pressure, **I** designed a strict "inspect-all-traffic" hub-and-spoke topology forcing `0.0.0.0/0`, East-West, and PaaS storage traffic through centralized Azure Firewalls and AWS NAT/Network Firewalls.
+- **A — Action (60%):**
+  1. **Owned the failure fast with telemetry:** Six weeks post-rollout, Spark/ETL pipelines began hitting intermittent SNAT port exhaustion and +180 ms p99 latency regressions, while our monthly cloud networking bill spiked by **$68,000/month (+38%)** due to per-GB firewall processing and cross-AZ data-transfer charges on high-throughput S3 and ADLS Gen2 reads.
+  2. **Diagnosed the architectural flaw without blaming data teams:** The pipelines weren't misbehaving—**my** topology treated KMS/CMK-encrypted internal object-storage transfers identically to untrusted internet egress.
+  3. **Pivoted from brute-force L7 hairpinning to cryptographic Data Perimeters:** **I** re-architected the network into a tiered inspection model:
+     - Shifted S3/DynamoDB traffic onto free **VPC Gateway Endpoints** and Azure Storage onto **Private Endpoints** bypassing the central L7 firewall data plane.
+     - Proved stronger exfiltration protection to our CISO using **AWS VPC Endpoint Policies + Org-level SCPs/RCPs (`aws:ResourceOrgID`)** and **Azure Network Security Perimeter + Entra ABAC (`allowSharedKeyAccess: false`)**, mathematically blocking writes to external/attacker buckets at the control/data plane.
+     - Enabled **AZ-aware routing** (EKS Topology Aware Routing + zonal affinity) to keep chatty compute-to-cache traffic in-zone.
+- **R — Result (20%):**
+  - Reduced monthly networking and firewall processing spend by **$74,000/month ($888K/year annualized)** within 30 days—beating the pre-rollout baseline.
+  - Dropped SNAT exhaustion incidents from **4 SEV-2s/month to 0**, improved ETL p99 runtime by **31%**, and passed SOC 2 Type II with zero exceptions.
+- **L — Learning (The Senior Upgrade):**
+  - Hairpinning TLS-encrypted cloud PaaS traffic through an L7 firewall is expensive security theater ($0.045+/GB). **I** permanently updated my Architecture Review Board (ARB) template so **every network diagram requires a $/GB data-flow cost overlay**, and **I** govern PaaS exfiltration with identity/resource Data Perimeters rather than packet inspection.
+- **Follow-up Probe Armor:**
+  - *"How did you convince Security to let storage bypass the firewall?"* → I demonstrated in a live tabletop that an L7 firewall allowing `*.s3.amazonaws.com` over TLS *still* lets compromised code upload data to an attacker's personal S3 bucket, whereas a Gateway Endpoint Policy + `aws:ResourceOrgID` SCP blocks non-org buckets 100% of the time at zero per-GB cost.
+
+---
+
+### Story 5.3 — A Security Incident or Near-Miss Led (Leaked CI Credential → Org-Wide OIDC Cutover)
+> **Prompt:** *"Security is critical here — tell me about a cloud security incident or near-miss you led."*
+> **Technical cross-references:** Q2.1, Q2.2, Q2.10, Q2.13
+
+- **S/T — Situation & Task (20%):**
+  At 07:15 on a Tuesday, AWS GuardDuty fired an `UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration` alert alongside a burst of `sts:GetCallerIdentity` and `ec2:DescribeRegions` calls in a staging account peered to shared CI artifact registries. A contractor had accidentally committed a long-lived CI IAM access key inside a test fixture pushed to a public GitHub fork 6 minutes earlier. As the senior architect on escalation alongside SecOps, **I** led technical containment, blast-radius forensics, and systemic architectural remediation.
+- **A — Action (60%):**
+  1. **Contained in <8 minutes (Revoke first, investigate second):** Without waiting to track down the committer, **I** immediately deactivated the `AKIA*` access key and attached an inline explicit `Deny *` policy conditioned on `aws:TokenIssueTime` to revoke any temporary `ASIA*` STS sessions the attacker's automated scanner had already minted.
+  2. **Verified blast radius against immutable telemetry:** **I** queried our centralized Log Archive account (S3 Object Lock) via Athena across Organization CloudTrail and VPC Flow Logs for the 11-minute exposure window. **I** confirmed the bot probed `iam:ListRoles`, `s3:ListAllMyBuckets`, and attempted `ec2:RunInstances` (crypto-mining)—which was **blocked cold by an existing Region + Instance-Family SCP** I had previously authored, turning a potential breach into a zero-loss near-miss.
+  3. **Eliminated the vulnerability class across the estate:** In the post-incident review, **I** refused to stop at "rotated key + developer training." Over the next 3 sprints, **I** architected an org-wide ban on static CI/CD credentials:
+     - Migrated 140+ GitHub Actions and Azure DevOps pipelines to **OIDC Workload Identity Federation** (`AssumeRoleWithWebIdentity` and Entra Federated Credentials) with strict `sub` claim scoping (`repo + environment:production`, preventing PR branches from assuming deploy roles).
+     - Enforced an **AWS Organizations SCP** (`Deny iam:CreateAccessKey`) across member accounts and enabled GitHub push-protection secret scanning.
+- **R — Result (20%):**
+  - **11-minute end-to-end containment**, **$0 unauthorized compute spend**, and **zero customer or artifact data exfiltration**.
+  - Drove active static IAM access keys across 75 AWS accounts from **112 down to 0** in 45 days, resulting in **zero leaked-credential incidents** over the subsequent 2+ years.
+- **L — Learning (The Senior Upgrade):**
+  - Automated bots scrape public GitHub commits in under 90 seconds—human vigilance is not a control. Since then, **I** treat any static cloud key (`AKIA*` or Azure Client Secret) on a design diagram as an **automatic ARB blocker**, requiring federated workload identity before production sign-off.
+- **Follow-up Probe Armor:**
+  - *"Why wasn't deactivating or deleting the IAM access key enough?"* → If the attacker called `sts:GetSessionToken` or `sts:AssumeRole` during those first 6 minutes, minted `ASIA*` temporary tokens stay valid for up to 1–12 hours after key deletion unless invalidated via an explicit time-bound `Deny` (`aws:TokenIssueTime`).
+
+---
+
+### Story 5.4 — Conflict With a Senior Stakeholder (Defusing a "Cloud-Agnostic Multi-Cloud" Mandate)
+> **Prompt:** *"Tell me about a time you disagreed with a VP, Product Leader, or client — how did you resolve it?"*
+> **Technical cross-references:** Q1.4, Q2.8, Q4.3
+
+- **S/T — Situation & Task (20%):**
+  After a widely publicized cloud regional outage in our industry, our SVP of Product and an enterprise banking prospect's procurement team demanded that we re-architect our Azure-native SaaS platform into **"cloud-agnostic active-active across Azure and AWS within two quarters"**—proposing we replace Cosmos DB, Service Bus, and Entra Workload ID with self-managed Cassandra, Kafka on Kubernetes, and HashiCorp Vault across both clouds. As Senior Cloud Architect, I had to protect product velocity and platform reliability without alienating the SVP or losing the deal.
+- **A — Action (60%):**
+  1. **Listened first to uncover the NFR behind the mandate:** Instead of debating Kubernetes vs. PaaS in an executive meeting, **I** met 1:1 with the SVP and Enterprise Sales Lead to separate the *prescribed solution* ("cloud-agnostic K8s") from the *actual business risk*: customer fear of **>1-hour regional outages** and **DORA regulatory concentration/exit risk**.
+  2. **Authored a 1-page quantified Architecture Decision Record (ADR) with 3 priced options:** Rather than arguing opinions, **I** modeled 24-month TCO, egress fees, SRE toil, and projected availability:
+     - *Option A (Active-active AWS + Azure on self-hosted data plane):* **+$1.4M/year** in duplicate infra + cross-cloud egress fees, a **9-month roadmap freeze**, and *lower* net availability (99.9%) because our 6-person SRE team had zero production Cassandra/self-managed Kafka operational history.
+     - *Option B (Single-region status quo):* Unacceptable business risk.
+     - *Option C (My recommendation — Native Dual-Region Active-Active + Cross-Cloud Exit Bunker):* Active-active across **two paired Azure regions** for <5-minute failover, containerized stateless services (OCI/AKS), modular Terraform, and an **automated nightly immutable export (Parquet + schema + IaC) into an air-gapped AWS Data Bunker account** backed by a tested 24-hour regulatory exit runbook.
+  3. **Partnered with the SVP in front of the customer:** **I** co-presented Option C to the bank's architecture review board, demonstrating how cross-cloud synchronous state introduces split-brain failure modes while our dual-region + AWS bunker design satisfied every DORA exit requirement immediately.
+- **R — Result (20%):**
+  - Earned full alignment from the SVP, preserving **9 months of product roadmap** and avoiding **$1.4M/year** in multi-cloud tax and egress spend.
+  - Shipped dual-region resilience + the cross-cloud exit bunker in **7 weeks** and closed the **$3.8M/year enterprise banking contract** with full regulatory sign-off.
+  - Strengthened trust with the SVP, who brought me into Tier-1 pre-sales architecture reviews upfront going forward.
+- **L — Learning (The Senior Upgrade):**
+  - Executives rarely demand bad architectures out of malice—they prescribe a *technical implementation* to solve an *unquantified business fear*. Whenever I hear a rigid technical mandate now, **I** never say "no" in the room; **I** reframe the underlying NFR and return with **3 priced options (cost, velocity, failure modes)** so leadership owns an informed business trade-off.
+- **Follow-up Probe Armor:**
+  - *"What if the SVP had still overruled you and chosen Option A?"* → Once the cost, SLO risk, and timeline trade-offs are documented in the ADR and signed off, I disagree and commit—scoping a single non-critical bounded context first as a Strangler Fig pilot to measure real operational toil before touching core transaction systems.
+
+---
+
+### Story 5.5 — An AI / GenAI Initiative Driven (Enterprise AI Gateway & ACL-Aware RAG Platform)
+> **Prompt:** *"Tell me about an AI/GenAI architecture you designed and shipped to production."*
+> **Technical cross-references:** Q2.6, Q3.1, Q3.3, Q3.4, Q3.6
+
+- **S/T — Situation & Task (20%):**
+  Six business units across a 6,500-employee enterprise built uncoordinated LLM prototypes over 12 years of internal SharePoint, Confluence, legal contracts, and support tickets (~4.2M documents). Our CISO froze all GenAI launches after a PoC indexed restricted M&A and HR compensation files into a flat vector store—allowing any user to prompt-extract salary data—while the CFO flagged runaway API spend and recurring Azure OpenAI `429` throttling. **I** was asked to architect the **Enterprise AI Control Plane & Secure RAG Reference Architecture** to safely unblock production.
+- **A — Action (60%):**
+  1. **Platformized model access behind a central Enterprise AI Gateway:** **I** placed **Azure API Management (GenAI Gateway)** in front of **Azure OpenAI (PTU primary)** with automatic overflow/failover to **AWS Bedrock (Claude)** over private connectivity. **I** banned static API keys—workloads authenticated via Entra Managed Identity, enforcing **per-cost-center token-bucket budgets**, semantic caching, and pre-LLM PII redaction + prompt-injection classifiers.
+  2. **Engineered ACL-aware retrieval as the security core:** **I** rejected post-retrieval prompt filtering and designed an event-driven ingestion pipeline (Azure AI Search + Event Grid delta sync) stamping **Entra security-group ACLs and Purview sensitivity labels** onto every chunk. At query time, the caller's Entra JWT `oid`/group claims flowed end-to-end into a mandatory **pre-vector OData security trimming filter**—ensuring unauthorized chunks were mathematically excluded before generation.
+  3. **Prevented audit logs from becoming a shadow leak & added CI evals:** **I** separated operational FinOps metrics (tokens, latency, model route) from prompt/response compliance payloads (PII-masked, per-domain CMK encrypted, 30-day TTL, alerted on admin read). **I** also gated prompt/chunking releases with automated golden-dataset regression evals (groundedness + citation recall@5) and routed 70% of low-complexity intents to smaller tier models.
+- **R — Result (20%):**
+  - Lifted the CISO freeze in **6 weeks** and launched **4 production internal Copilots** across **4,800+ active staff** with **zero cross-ACL data leakage findings** across internal red-team prompt-injection exercises.
+  - Reduced legal and Tier-2 support document research time by **42%** (~11,000 staff hours saved per quarter).
+  - Cut average per-query inference cost by **58%** (via model tiering + semantic caching) while maintaining **99.95% gateway availability** and **zero user-facing `429` errors**.
+- **L — Learning (The Senior Upgrade):**
+  - Enterprise RAG failures are almost always **distributed identity, ACL-propagation, and delete-sync problems** disguised as AI problems—for instance, handling SharePoint permission revocations without re-embedding terabytes of text. Today, **I** require every AI design review to prove its **ACL-delta and tombstone-deletion pipeline** before we even discuss model selection.
+- **Follow-up Probe Armor:**
+  - *"When permissions change on a 500-page document, do you re-chunk and re-embed the whole file?"* → No—re-embedding on ACL updates explodes cost and freshness lag. We decoupled ACL metadata updates from vector embeddings, patching only the `allowed_principals` filter array on existing chunk IDs via Event Grid delta events in seconds.
 
 ---
 
@@ -479,11 +596,18 @@ Five stories you must have ready (they map to the questions this role always ask
 
 ## A. STAR Method — Done at Senior Level
 
-- **S/T (20%)** — Situation and Task, short. Interviewers skim this.
-- **A (60%)** — Action, and crucially: **"I" not "we."** Seniors get probed: "who made the call? were you in the room?"
-- **R (20%)** — Result **with numbers**: availability, cost saved, time-to-market, incidents reduced. No numbers = no story.
-- **The senior upgrade — add "L" (Learning)**: end every story with what changed in your approach since. Converts failure into maturity.
-- **Prepare 5 stories, not 20.** Depth survives follow-up questions; breadth doesn't.
+- **S/T (20%)** — Situation and Task, short. Interviewers skim this. State scale, business stakes, and hard constraints in 2–3 sentences (~30 seconds).
+- **A (60%)** — Action, and crucially: **"I" not "we."** Seniors get probed: *"Who made the call? Were you in the room? What alternative did you reject?"* (~90 seconds).
+- **R (20%)** — Result **with numbers**: availability, latency, cost saved, revenue unblocked, time-to-market, incidents reduced (~30 seconds). No numbers = no story.
+- **The senior upgrade — add "L" (Learning)**: end every story with what permanently changed in *your architectural method* afterward (~20 seconds). Converts failure into institutional maturity.
+- **Prepare 5 deep stories, not 20 shallow ones** (see worked examples [5.1–5.5 in Topic 5](#topic-5--behavioral--leadership)). Depth survives 3 layers of follow-up probing; breadth collapses on *"Why didn't you just…?"*
+
+| Element | Mid-Level Delivery (Weak Signal) | Senior / Principal Delivery (Strong Signal) |
+|---|---|---|
+| **Pronouns** | *"We migrated to multi-region and we set up firewalls…"* | *"My team implemented the Terraform, while **I** owned the consistency trade-off and network topology…"* |
+| **Technical Choice** | Names the chosen service (*"We used Aurora Global DB"*) | Names the **rejected alternative and why** (*"I rejected multi-master Global Tables for the ledger due to LWW conflict risk"*) |
+| **Failure / Conflict** | Blames legacy code, timeline pressure, or "difficult" VPs | Owns the missing guardrail in *their* design or translates executive fear into priced options |
+| **Closing** | Stops at *"The project launched on time"* | Quantifies business + SLO impact, then states the permanent ARB/design rule adopted since (**+L**) |
 
 ## B. The Whiteboard Framework (use on EVERY design question)
 
@@ -517,7 +641,7 @@ Five stories you must have ready (they map to the questions this role always ask
 ## E. Final-Week Prep Checklist
 
 - [ ] Rehearse **3 full design scenarios aloud** (Q1.1, Q1.2, Q3.1 are the most likely trio) with a timer — 25 min each.
-- [ ] Write your **5 STAR stories** with numbers on one page.
+- [ ] Rehearse and customize your **[5 STAR + L stories](#topic-5--behavioral--leadership)** with numbers on one page (~3 min each).
 - [ ] Research the company's actual cloud footprint (job posting, engineering blog, LinkedIn, case studies) — tailor every answer to *their* stack.
 - [ ] Be ready to draw from memory, in 5 minutes, on a plain whiteboard: **landing zone, RAG architecture, hybrid connectivity**.
 - [ ] Know the **EU AI Act risk tiers** and one recent cloud security incident — current-events fluency is expected at this level.
